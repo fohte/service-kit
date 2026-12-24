@@ -18,6 +18,9 @@ export default config(
     files: [
       'src/observability/index.ts',
       'src/observability/init.ts',
+      'src/observability/otel.ts',
+      'src/observability/otel-components.ts',
+      'src/observability/process-memory.ts',
       'src/observability/sentry.ts',
       'src/env/index.ts',
       'src/langchain-genai/index.ts',

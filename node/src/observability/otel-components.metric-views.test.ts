@@ -7,7 +7,7 @@ import {
 } from '@opentelemetry/sdk-metrics'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { createMetricViews } from '#observability/otel'
+import { createMetricViews } from '#observability/otel-components'
 
 let meterProvider: MeterProvider | undefined
 
