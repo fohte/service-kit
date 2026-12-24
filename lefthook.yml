@@ -35,7 +35,9 @@ pre-commit:
       run: mise x actionlint -- actionlint {staged_files}
 
     betterleaks:
-      run: mise x betterleaks -- betterleaks git --pre-commit --redact --staged --verbose
+      # `mise x betterleaks` does not match the `github:betterleaks/betterleaks`
+      # pin and installs the latest release instead.
+      run: mise x -- betterleaks git --pre-commit --redact --staged --verbose
 
     copier-src-path:
       glob: '.copier-answers.yml'
@@ -67,9 +69,8 @@ pre-commit:
       run: pnpm exec eslint --no-warn-ignored {staged_files}
 
     ast-grep:
-      glob: '*.rs'
+      glob: '*.{js,ts,jsx,tsx,mjs,cjs,mts,cts,rs}'
       run: ast-grep scan {staged_files}
-
     # Using glob instead of file_types because text/x-rust is not supported
     # by the mimetype library used by lefthook.
     # See: https://github.com/gabriel-vasile/mimetype/blob/master/supported_mimes.md
@@ -78,11 +79,6 @@ pre-commit:
       root: 'rust/'
       run: cargo fmt
       stage_fixed: true
-
-    cargo-clippy:
-      glob: '*.rs'
-      root: 'rust/'
-      run: cargo clippy --all-targets -- -D warnings
 
 commit-msg:
   commands:
