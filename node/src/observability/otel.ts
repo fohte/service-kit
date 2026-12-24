@@ -1,31 +1,25 @@
 import type { ContextManager, TextMapPropagator } from '@opentelemetry/api'
-import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node'
-import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-proto'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
-import type { Instrumentation } from '@opentelemetry/instrumentation'
 import type { Resource } from '@opentelemetry/resources'
 import { resourceFromAttributes } from '@opentelemetry/resources'
-import {
-  AggregationType,
-  PeriodicExportingMetricReader,
-  type ViewOptions,
-} from '@opentelemetry/sdk-metrics'
 import { NodeSDK } from '@opentelemetry/sdk-node'
 import type { Sampler, SpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions'
-import { Result } from 'neverthrow'
 
-export interface OtelEnv {
-  readonly OTEL_EXPORTER_OTLP_ENDPOINT?: string | undefined
-  readonly OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?: string | undefined
-  readonly OTEL_EXPORTER_OTLP_METRICS_ENDPOINT?: string | undefined
-  readonly OTEL_EXPORTER_OTLP_HEADERS?: string | undefined
-  readonly OTEL_EXPORTER_OTLP_TRACES_HEADERS?: string | undefined
-  readonly OTEL_EXPORTER_OTLP_METRICS_HEADERS?: string | undefined
-  readonly OTEL_SERVICE_NAME?: string | undefined
-  readonly OTEL_RESOURCE_ATTRIBUTES?: string | undefined
-}
+import {
+  createInstrumentations,
+  createMetricReader,
+  createMetricViews,
+} from './otel-components'
+import {
+  type OtelEnv,
+  parseKeyValueList,
+  resolveTracesEndpoint,
+  resolveTracesHeaders,
+} from './otel-env'
+
+export type { OtelEnv }
 
 export interface OtelOptions {
   readonly env: OtelEnv
@@ -36,88 +30,8 @@ export interface OtelOptions {
   readonly contextManager?: ContextManager | undefined
 }
 
-const readBaseEndpoint = (env: OtelEnv): string =>
-  env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() ?? ''
-
-// Per the OTLP exporter spec, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is used
-// verbatim while `OTEL_EXPORTER_OTLP_ENDPOINT` is a base URL that has the
-// signal path (`/v1/traces`) appended. Passing a base URL as `url` verbatim
-// (the SDK's default when `url` is set explicitly) makes collectors return
-// 404 and silently drops every span, so we join the signal path here.
-// Signal-specific takes precedence even when set to an empty string — that
-// case falls through the trim to `''` and triggers `createNodeSdk`'s
-// missing-endpoint throw rather than silently using the base URL.
-// https://opentelemetry.io/docs/specs/otel/protocol/exporter/
-export const resolveTracesEndpoint = (env: OtelEnv): string => {
-  if (env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT !== undefined) {
-    return env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT.trim()
-  }
-  const base = readBaseEndpoint(env)
-  if (base.length === 0) return ''
-  return `${base.replace(/\/+$/, '')}/v1/traces`
-}
-
-// Same resolution as `resolveTracesEndpoint`, but for the metrics signal.
-// Metrics are additive: unlike traces, a missing endpoint here is not a
-// `createNodeSdk` error — it just leaves the metric reader unset and callers
-// fall back to the OTel API's no-op MeterProvider.
-export const resolveMetricsEndpoint = (env: OtelEnv): string => {
-  if (env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT !== undefined) {
-    return env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT.trim()
-  }
-  const base = readBaseEndpoint(env)
-  if (base.length === 0) return ''
-  return `${base.replace(/\/+$/, '')}/v1/metrics`
-}
-
 export const isOtelConfigured = (env: OtelEnv): boolean =>
   resolveTracesEndpoint(env).length > 0
-
-const tryDecodeURIComponent = Result.fromThrowable(
-  decodeURIComponent,
-  () => undefined,
-)
-
-const safeDecode = (raw: string): string =>
-  tryDecodeURIComponent(raw).unwrapOr(raw)
-
-// Parses `key1=value1,key2=value2` per the W3C Baggage encoding used by the
-// OTEL_RESOURCE_ATTRIBUTES and OTEL_EXPORTER_OTLP_HEADERS spec. Entries with
-// an empty key or value are dropped so callers don't accidentally emit blank
-// resource attributes or auth headers.
-const parseKeyValueList = (raw: string | undefined): Record<string, string> => {
-  if (raw === undefined || raw.length === 0) return {}
-  const out: Record<string, string> = {}
-  for (const pair of raw.split(',')) {
-    const eq = pair.indexOf('=')
-    if (eq < 0) continue
-    const key = safeDecode(pair.slice(0, eq).trim())
-    const value = safeDecode(pair.slice(eq + 1).trim())
-    if (key.length === 0 || value.length === 0) continue
-    out[key] = value
-  }
-  return out
-}
-
-// Signal-specific headers fully replace the generic ones per the OTLP spec's
-// "takes precedence" wording, matching how the Python/Java OTel SDKs interpret
-// it. Merging would leak generic-only keys (e.g. a shared `Authorization`)
-// into traces exports that intentionally set a different header set. An
-// empty `OTEL_EXPORTER_OTLP_TRACES_HEADERS` still takes precedence and yields
-// no headers rather than falling back to the generic value.
-const resolveTracesHeaders = (env: OtelEnv): Record<string, string> => {
-  if (env.OTEL_EXPORTER_OTLP_TRACES_HEADERS !== undefined) {
-    return parseKeyValueList(env.OTEL_EXPORTER_OTLP_TRACES_HEADERS)
-  }
-  return parseKeyValueList(env.OTEL_EXPORTER_OTLP_HEADERS)
-}
-
-const resolveMetricsHeaders = (env: OtelEnv): Record<string, string> => {
-  if (env.OTEL_EXPORTER_OTLP_METRICS_HEADERS !== undefined) {
-    return parseKeyValueList(env.OTEL_EXPORTER_OTLP_METRICS_HEADERS)
-  }
-  return parseKeyValueList(env.OTEL_EXPORTER_OTLP_HEADERS)
-}
 
 const resolveServiceName = (
   env: OtelEnv,
@@ -147,56 +61,6 @@ const createOtlpTraceExporter = (env: OtelEnv): OTLPTraceExporter => {
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
   })
 }
-
-const createOtlpMetricExporter = (env: OtelEnv): OTLPMetricExporter => {
-  const url = resolveMetricsEndpoint(env)
-  const headers = resolveMetricsHeaders(env)
-  return new OTLPMetricExporter({
-    ...(url.length > 0 ? { url } : {}),
-    ...(Object.keys(headers).length > 0 ? { headers } : {}),
-  })
-}
-
-// The signal-specific-vs-base precedence is already resolved inside
-// `resolveMetricsEndpoint` (via `!== undefined`); the `.length` check here
-// only decides whether the already-resolved endpoint is non-empty. No metrics
-// endpoint resolves when only OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set
-// without a base OTEL_EXPORTER_OTLP_ENDPOINT — return `undefined` in that case
-// rather than pointing OTLPMetricExporter at its localhost:4318 default.
-export const createMetricReader = (
-  env: OtelEnv,
-): PeriodicExportingMetricReader | undefined => {
-  const metricsEndpoint = resolveMetricsEndpoint(env)
-  if (metricsEndpoint.length === 0) return undefined
-  return new PeriodicExportingMetricReader({
-    exporter: createOtlpMetricExporter(env),
-  })
-}
-
-// `@opentelemetry/instrumentation-openai` records request/response bodies
-// only via OTel Logs, not span attributes. No logs exporter is configured,
-// so every GENERATION it emits has an empty body and is recorded as a
-// duplicate in Langfuse. Disabled here so it's off for every consumer by
-// default.
-export const createInstrumentations = (): Instrumentation[] =>
-  getNodeAutoInstrumentations({
-    '@opentelemetry/instrumentation-openai': { enabled: false },
-  })
-
-export const createMetricViews = (): ViewOptions[] => [
-  {
-    meterName: '@opentelemetry/instrumentation-http',
-    aggregation: { type: AggregationType.DROP },
-  },
-  {
-    meterName: '@opentelemetry/instrumentation-undici',
-    aggregation: { type: AggregationType.DROP },
-  },
-  {
-    instrumentName: 'v8js.gc.duration',
-    aggregation: { type: AggregationType.DROP },
-  },
-]
 
 export const createNodeSdk = (options: OtelOptions): NodeSDK => {
   const {

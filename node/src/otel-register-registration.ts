@@ -16,5 +16,6 @@ export function registerOtelHooks(
     return
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- fallback for when `module.registerHooks()` is missing, buggy (nodejs/node#59929), or its loader cannot be imported
   registerAsync('@opentelemetry/instrumentation/hook.mjs', parentURL)
 }
