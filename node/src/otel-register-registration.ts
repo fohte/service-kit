@@ -16,5 +16,6 @@ export function registerOtelHooks(
     return
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- runtimes without synchronous hooks have no `module.registerHooks()` to use instead
   registerAsync('@opentelemetry/instrumentation/hook.mjs', parentURL)
 }
