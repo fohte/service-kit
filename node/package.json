@@ -13,7 +13,7 @@
     "url": "https://github.com/fohte/service-kit.git",
     "directory": "node"
   },
-  "packageManager": "pnpm@12.7.0",
+  "packageManager": "pnpm@12.30.1",
   "type": "module",
   "files": [
     "dist",
