@@ -6,12 +6,12 @@
     'github>fohte/renovate-config:rust.json5',
   ],
   packageRules: [
-    // Out-of-range upgrades require an explicit compatibility review in Cargo.toml.
+    // Keep in-range upgrades in Cargo.lock; out-of-range upgrades need a reviewed range change.
     {
       matchManagers: ['cargo'],
       matchFileNames: ['rust/Cargo.toml'],
       matchDepTypes: ['dependencies'],
-      rangeStrategy: 'in-range-only',
+      rangeStrategy: 'update-lockfile',
     },
     {
       // @bufbuild/protoc-gen-es requires @bufbuild/protobuf as a peer at the exact same version,
