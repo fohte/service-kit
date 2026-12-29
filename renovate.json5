@@ -6,6 +6,7 @@
     'github>fohte/renovate-config:rust.json5',
   ],
   packageRules: [
+    // Out-of-range upgrades require an explicit compatibility review in Cargo.toml.
     {
       matchManagers: ['cargo'],
       matchFileNames: ['rust/Cargo.toml'],
