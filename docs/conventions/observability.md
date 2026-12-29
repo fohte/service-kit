@@ -210,6 +210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _sentry_guard = sentry::init_from_env()?;
 
     let subscriber = tracing_subscriber::registry()
+        .with(tracing_subscriber::EnvFilter::new("info"))
         .with(tracing_subscriber::fmt::layer())
         .with(sentry::layer());
     tracing::subscriber::set_global_default(subscriber)?;
@@ -229,6 +230,8 @@ When `SENTRY_DSN` is unset, empty, or whitespace-only, initialization succeeds w
 When Sentry is enabled, the runtime image must include CA certificates (for example, the `ca-certificates` package); initialization panics when they are missing.
 
 The layer sends only `tracing::Level::ERROR` events to Sentry. `INFO` and `WARN` events are not sent, and spans are not sent. When a tracing event has an `error` field, its value is included in the Sentry event message, including when it is recorded as a `&dyn std::error::Error`, so different errors can create separate issues. Record failures that must reach Sentry as `tracing::error!` events before returning them from `main` or a request handler.
+
+Apply one filter to the subscriber as a whole, as in the example. Do not attach a per-layer filter with `with_filter` to the stdout or Sentry layer: `tracing::enabled!` and `log::log_enabled!` perform an enable check without emitting an event, and a per-layer filter can then suppress the next event on that thread. The subscriber-wide filter must allow `ERROR`; if it disables an `ERROR` event, that event cannot reach Sentry.
 
 When Sentry is enabled, panics are also reported as `fatal` events independently of the tracing layer.
 
