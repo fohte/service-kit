@@ -7,6 +7,12 @@
   ],
   packageRules: [
     {
+      matchManagers: ['cargo'],
+      matchFileNames: ['rust/Cargo.toml'],
+      matchDepTypes: ['dependencies'],
+      rangeStrategy: 'in-range-only',
+    },
+    {
       // @bufbuild/protoc-gen-es requires @bufbuild/protobuf as a peer at the exact same version,
       // but the preset's "devDependencies (non-major)" group separates them.
       // The first upgrade is @bufbuild/buf, a devDependency that inherits the preset's chore: prefix.
