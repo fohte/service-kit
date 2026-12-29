@@ -6,6 +6,13 @@
     'github>fohte/renovate-config:rust.json5',
   ],
   packageRules: [
+    // Keep in-range upgrades in Cargo.lock; out-of-range upgrades need a reviewed range change.
+    {
+      matchManagers: ['cargo'],
+      matchFileNames: ['rust/Cargo.toml'],
+      matchDepTypes: ['dependencies'],
+      rangeStrategy: 'update-lockfile',
+    },
     {
       // @bufbuild/protoc-gen-es requires @bufbuild/protobuf as a peer at the exact same version,
       // but the preset's "devDependencies (non-major)" group separates them.
