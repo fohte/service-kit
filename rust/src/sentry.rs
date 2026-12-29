@@ -5,9 +5,8 @@ use sentry_sdk::protocol::{Context, Event};
 use sentry_sdk::types::Dsn;
 use serde_json::Value;
 use thiserror::Error;
-use tracing::Subscriber;
-use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::layer::Layer;
+use tracing::{Event as TracingEvent, Level, Subscriber};
+use tracing_subscriber::layer::{Context as LayerContext, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
 use ::sentry as sentry_sdk;
@@ -95,7 +94,25 @@ pub fn layer<S>() -> impl Layer<S> + Send + Sync + 'static
 where
     S: Subscriber + for<'span> LookupSpan<'span>,
 {
-    sentry_sdk::integrations::tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR)
+    ErrorOnlyLayer {
+        inner: sentry_sdk::integrations::tracing::ErrorLayer::new(),
+    }
+}
+
+struct ErrorOnlyLayer<L> {
+    inner: L,
+}
+
+impl<S, L> Layer<S> for ErrorOnlyLayer<L>
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+    L: Layer<S>,
+{
+    fn on_event(&self, event: &TracingEvent<'_>, context: LayerContext<'_, S>) {
+        if *event.metadata().level() == Level::ERROR {
+            self.inner.on_event(event, context);
+        }
+    }
 }
 
 fn before_send(event: Event<'static>) -> Option<Event<'static>> {
@@ -225,6 +242,7 @@ mod tests {
     use sentry_sdk::protocol::{Breadcrumb, Request, User};
     use serde_json::{Value, json};
     use tracing_subscriber::prelude::*;
+    use tracing_subscriber::util::SubscriberInitExt;
 
     use super::*;
 
@@ -336,80 +354,125 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    #[derive(Clone, Copy)]
+    enum EnabledCheck {
+        Tracing,
+        Log,
+    }
+
+    #[derive(Clone, Copy)]
+    enum ErrorCase {
+        Standard,
+        Numeric,
+        TypeField(&'static str),
+        AfterEnabledCheck(EnabledCheck),
+    }
+
     #[rstest]
     #[case::fixed_message(
         "database timeout",
         Some("request failed"),
         "request failed: database timeout",
         Some("database timeout"),
-        false,
-        None
+        ErrorCase::Standard
     )]
     #[case::message_already_ends_with_error(
         "database timeout",
         Some("request failed: database timeout"),
         "request failed: database timeout",
         Some("database timeout"),
-        false,
-        None
+        ErrorCase::Standard
     )]
-    #[case::error_as_message("connection refused", None, "connection refused", None, false, None)]
+    #[case::error_as_message(
+        "connection refused",
+        None,
+        "connection refused",
+        None,
+        ErrorCase::Standard
+    )]
     #[case::numeric_error(
         "503",
         Some("request failed"),
         "request failed: 503",
         Some("503"),
-        true,
-        None
+        ErrorCase::Numeric
     )]
     #[case::type_field(
         "database timeout",
         Some("request failed"),
         "request failed: database timeout",
         Some("database timeout"),
-        false,
-        Some("webhook")
+        ErrorCase::TypeField("webhook")
     )]
     #[case::type_field_matches_context(
         "database timeout",
         Some("request failed"),
         "request failed: database timeout",
         Some("database timeout"),
-        false,
-        Some("os")
+        ErrorCase::TypeField("os")
+    )]
+    #[case::tracing_enabled_check(
+        "database timeout",
+        Some("request failed"),
+        "request failed: database timeout",
+        Some("database timeout"),
+        ErrorCase::AfterEnabledCheck(EnabledCheck::Tracing)
+    )]
+    #[case::log_enabled_check(
+        "database timeout",
+        Some("request failed"),
+        "request failed: database timeout",
+        Some("database timeout"),
+        ErrorCase::AfterEnabledCheck(EnabledCheck::Log)
     )]
     fn error_layer_includes_error_field_and_does_not_capture_other_levels(
         #[case] error: &str,
         #[case] fixed_message: Option<&str>,
         #[case] expected_message: &str,
         #[case] expected_context_error: Option<&str>,
-        #[case] numeric_error: bool,
-        #[case] type_field: Option<&str>,
+        #[case] error_case: ErrorCase,
         test_client_options: sentry_sdk::ClientOptions,
     ) {
         let events = sentry_sdk::test::with_captured_events_options(
             || {
-                let subscriber = tracing_subscriber::registry().with(layer());
-                tracing::subscriber::with_default(subscriber, || {
-                    tracing::info!("informational event");
-                    tracing::warn!("warning event");
-                    let span = tracing::info_span!("request", token = "do-not-send-span");
-                    let _entered = span.enter();
-                    if let Some(type_field) = type_field {
-                        tracing::error!(r#type = type_field, error = %error, api_key = "event-secret", "request failed");
-                    } else if numeric_error {
-                        tracing::error!(error = 503, api_key = "event-secret", "request failed");
-                    } else if let Some(message) = fixed_message {
-                        tracing::error!(error = %error, api_key = "event-secret", "{message}");
-                    } else {
-                        tracing::error!(error = %error, api_key = "event-secret");
+                let subscriber = tracing_subscriber::registry()
+                    .with(tracing_subscriber::fmt::layer())
+                    .with(layer());
+                let _guard = subscriber.set_default();
+                tracing::info!("informational event");
+                tracing::warn!("warning event");
+                let span = tracing::info_span!("request", token = "do-not-send-span");
+                let _entered = span.enter();
+                if let ErrorCase::AfterEnabledCheck(enabled_check) = error_case {
+                    match enabled_check {
+                        EnabledCheck::Tracing => {
+                            assert!(tracing::enabled!(target: "other", Level::INFO));
+                        }
+                        EnabledCheck::Log => {
+                            assert!(log::log_enabled!(target: "other", log::Level::Info));
+                        }
                     }
-                });
+                }
+                match error_case {
+                    ErrorCase::Standard | ErrorCase::AfterEnabledCheck(_) => {
+                        if let Some(message) = fixed_message {
+                            tracing::error!(error = %error, api_key = "event-secret", "{message}");
+                        } else {
+                            tracing::error!(error = %error, api_key = "event-secret");
+                        }
+                    }
+                    ErrorCase::Numeric => {
+                        tracing::error!(error = 503, api_key = "event-secret", "request failed");
+                    }
+                    ErrorCase::TypeField(type_field) => {
+                        tracing::error!(r#type = type_field, error = %error, api_key = "event-secret", "request failed");
+                    }
+                }
             },
             test_client_options,
         );
 
-        let tracing_error = if numeric_error {
+        let tracing_error = if matches!(error_case, ErrorCase::Numeric) {
             Some(json!(503))
         } else {
             expected_context_error.map(|error| json!(error))
@@ -460,7 +523,7 @@ mod tests {
                 },
         });
         expected["contexts"]["Rust Tracing Fields"] = tracing_fields;
-        if let Some(type_field) = type_field {
+        if let ErrorCase::TypeField(type_field) = error_case {
             expected["extra"] = json!({
                 "Rust Tracing Context Types": {
                     "Rust Tracing Fields": type_field,
