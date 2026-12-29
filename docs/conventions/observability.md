@@ -226,7 +226,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 When `SENTRY_DSN` is unset, empty, or whitespace-only, initialization succeeds without a Sentry client. A non-empty but invalid DSN or an unset, empty, or whitespace-only `SENTRY_ENVIRONMENT` returns an initialization error. `SENTRY_RELEASE` is optional. Keep the returned guard alive for the service lifetime; dropping it flushes pending events with a bounded timeout.
 
-The runtime image must include CA certificates (for example, the `ca-certificates` package); initialization panics when they are missing.
+When Sentry is enabled, the runtime image must include CA certificates (for example, the `ca-certificates` package); initialization panics when they are missing.
 
 The layer sends only `tracing::Level::ERROR` events to Sentry. `INFO` and `WARN` events are not sent, and spans are not sent. When a tracing event has an `error` field, its value is included in the Sentry event message, including when it is recorded as a `&dyn std::error::Error`, so different errors can create separate issues. Record failures that must reach Sentry as `tracing::error!` events before returning them from `main` or a request handler.
 

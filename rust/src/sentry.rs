@@ -14,6 +14,7 @@ use ::sentry as sentry_sdk;
 
 const REDACTED: &str = "[REDACTED]";
 const TRACING_FIELDS_CONTEXT: &str = "Rust Tracing Fields";
+// Reserve this extra key for tracing fields moved out of Sentry's tagged contexts.
 const TRACING_CONTEXT_TYPES_EXTRA_KEY: &str = "Rust Tracing Context Types";
 
 /// Errors returned when Sentry configuration is invalid.
@@ -25,13 +26,19 @@ pub enum InitError {
     MissingEnvironment,
 }
 
+/// A handle that keeps the Sentry client alive until it is dropped.
+#[must_use = "keep the returned guard alive for the process lifetime"]
+pub struct SentryGuard {
+    _guard: Option<sentry_sdk::ClientInitGuard>,
+}
+
 /// Initializes Sentry from `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, and `SENTRY_RELEASE`.
 ///
-/// An unset or blank DSN disables Sentry and returns `Ok(None)`. Keep the
+/// An unset or blank DSN disables Sentry and returns an inert guard. Keep the
 /// returned guard alive for the process lifetime; dropping it flushes queued
 /// events with a five-second deadline.
 #[must_use = "keep the returned guard alive for the process lifetime"]
-pub fn init_from_env() -> Result<Option<sentry_sdk::ClientInitGuard>, InitError> {
+pub fn init_from_env() -> Result<SentryGuard, InitError> {
     let dsn = match std::env::var("SENTRY_DSN") {
         Ok(dsn) => Some(dsn),
         Err(std::env::VarError::NotPresent) => None,
@@ -41,6 +48,7 @@ pub fn init_from_env() -> Result<Option<sentry_sdk::ClientInitGuard>, InitError>
     let release = std::env::var("SENTRY_RELEASE").ok();
 
     init(dsn.as_deref(), environment.as_deref(), release.as_deref())
+        .map(|guard| SentryGuard { _guard: guard })
 }
 
 fn init(
@@ -115,18 +123,7 @@ fn preserve_context_type_fields(event: &mut Event<'static>) {
         }
     }
 
-    if type_fields.is_empty() {
-        return;
-    }
-
-    if let Some(existing) = event.extra.get_mut(TRACING_CONTEXT_TYPES_EXTRA_KEY) {
-        if let Some(existing) = existing.as_object_mut() {
-            existing.extend(type_fields);
-        } else {
-            let previous = std::mem::replace(existing, Value::Null);
-            *existing = Value::Array(vec![previous, Value::Object(type_fields)]);
-        }
-    } else {
+    if !type_fields.is_empty() {
         event.extra.insert(
             TRACING_CONTEXT_TYPES_EXTRA_KEY.to_owned(),
             Value::Object(type_fields),
@@ -348,6 +345,14 @@ mod tests {
         false,
         None
     )]
+    #[case::message_already_ends_with_error(
+        "database timeout",
+        Some("request failed: database timeout"),
+        "request failed: database timeout",
+        Some("database timeout"),
+        false,
+        None
+    )]
     #[case::error_as_message("connection refused", None, "connection refused", None, false, None)]
     #[case::numeric_error(
         "503",
@@ -467,8 +472,15 @@ mod tests {
     }
 
     #[derive(Debug, thiserror::Error)]
-    #[error("{0}")]
-    struct TestError(&'static str);
+    #[error("database timeout")]
+    struct TestSourceError;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("database operation failed: {source}")]
+    struct TestError {
+        #[source]
+        source: TestSourceError,
+    }
 
     #[rstest]
     fn error_as_dyn_error_is_included_in_message(test_client_options: sentry_sdk::ClientOptions) {
@@ -478,7 +490,9 @@ mod tests {
                 tracing::subscriber::with_default(subscriber, || {
                     let span = tracing::info_span!("request");
                     let _entered = span.enter();
-                    let error = TestError("database timeout");
+                    let error = TestError {
+                        source: TestSourceError,
+                    };
                     tracing::error!(
                         error = &error as &dyn std::error::Error,
                         api_key = "event-secret",
@@ -513,15 +527,18 @@ mod tests {
                 "event_id": "<event-id>",
                 "exception": {
                     "values": [{
+                        "type": "TestSourceError",
+                        "value": "database timeout",
+                    }, {
                         "mechanism": {
                             "type": "tracing",
                         },
                         "type": "TestError",
-                        "value": "database timeout",
+                        "value": "database operation failed: database timeout",
                     }],
                 },
                 "logger": "fohte_service_kit::sentry::tests",
-                "message": "request failed: database timeout",
+                "message": "request failed: database operation failed: database timeout",
                 "platform": "native",
                 "sdk": {
                     "name": "sentry.rust",
