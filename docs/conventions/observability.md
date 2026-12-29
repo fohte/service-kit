@@ -226,10 +226,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 When `SENTRY_DSN` is unset, empty, or whitespace-only, initialization succeeds without a Sentry client. A non-empty but invalid DSN or an unset, empty, or whitespace-only `SENTRY_ENVIRONMENT` returns an initialization error. `SENTRY_RELEASE` is optional. Keep the returned guard alive for the service lifetime; dropping it flushes pending events with a bounded timeout.
 
-The layer sends only `tracing::Level::ERROR` events to Sentry. `INFO` and `WARN` events are not sent, and spans are not sent. When an event has an `error` field, its value is included in the Sentry event message and fingerprint so different errors can create separate issues. Record failures that must reach Sentry as `tracing::error!` events before returning them from `main` or a request handler.
+The runtime image must include CA certificates (for example, the `ca-certificates` package); initialization panics when they are missing.
+
+The layer sends only `tracing::Level::ERROR` events to Sentry. `INFO` and `WARN` events are not sent, and spans are not sent. When a tracing event has an `error` field, its value is included in the Sentry event message, including when it is recorded as a `&dyn std::error::Error`, so different errors can create separate issues. Record failures that must reach Sentry as `tracing::error!` events before returning them from `main` or a request handler.
 
 When Sentry is enabled, panics are also reported as `fatal` events independently of the tracing layer.
 
-Before Sentry receives an event, the default redactor replaces values with `[REDACTED]` when a key matches `/(?:^|_)TOKEN$/i`, `/(?:^|_)DSN$/i`, or `/(?:^|_)API[_-]?KEY$/i`, and masks the HTTP header `Authorization` case-insensitively. These rules apply to event data, including nested values and breadcrumbs. They do not change stdout or log output from the service's own subscriber or redact span attributes, and Rust currently has no option for adding patterns.
+Before Sentry receives an event, the default redactor replaces values with `[REDACTED]` when a key matches `/(?:^|_)TOKEN$/i`, `/(?:^|_)DSN$/i`, or `/(?:^|_)API[_-]?KEY$/i`, and masks the HTTP header `Authorization` case-insensitively. These rules apply to event data, including nested values and breadcrumbs; they match field names and do not scan message text. They do not change stdout or log output from the service's own subscriber or redact span attributes, and Rust currently has no option for adding patterns.
 
 The Rust Sentry integration does not provide OpenTelemetry export. If a service uses an OpenTelemetry SDK separately, flush that SDK before dropping the Sentry guard so the Sentry guard's synchronous flush runs at the end of shutdown.

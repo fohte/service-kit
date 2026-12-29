@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -15,6 +14,7 @@ use ::sentry as sentry_sdk;
 
 const REDACTED: &str = "[REDACTED]";
 const TRACING_FIELDS_CONTEXT: &str = "Rust Tracing Fields";
+const TRACING_CONTEXT_TYPES_EXTRA_KEY: &str = "Rust Tracing Context Types";
 
 /// Errors returned when Sentry configuration is invalid.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -30,6 +30,7 @@ pub enum InitError {
 /// An unset or blank DSN disables Sentry and returns `Ok(None)`. Keep the
 /// returned guard alive for the process lifetime; dropping it flushes queued
 /// events with a five-second deadline.
+#[must_use = "keep the returned guard alive for the process lifetime"]
 pub fn init_from_env() -> Result<Option<sentry_sdk::ClientInitGuard>, InitError> {
     let dsn = match std::env::var("SENTRY_DSN") {
         Ok(dsn) => Some(dsn),
@@ -95,12 +96,42 @@ fn before_send(event: Event<'static>) -> Option<Event<'static>> {
     Some(event)
 }
 
-fn redact_event(event: Event<'static>) -> Event<'static> {
+fn redact_event(mut event: Event<'static>) -> Event<'static> {
+    preserve_context_type_fields(&mut event);
     let Ok(mut value) = serde_json::to_value(event) else {
         return redaction_failure_event();
     };
     redact_value(&mut value, None);
     serde_json::from_value(value).unwrap_or_else(|_| redaction_failure_event())
+}
+
+fn preserve_context_type_fields(event: &mut Event<'static>) {
+    let mut type_fields = serde_json::Map::new();
+    for (context_name, context) in &mut event.contexts {
+        if let Context::Other(fields) = context
+            && let Some(value) = fields.remove("type")
+        {
+            type_fields.insert(context_name.clone(), value);
+        }
+    }
+
+    if type_fields.is_empty() {
+        return;
+    }
+
+    if let Some(existing) = event.extra.get_mut(TRACING_CONTEXT_TYPES_EXTRA_KEY) {
+        if let Some(existing) = existing.as_object_mut() {
+            existing.extend(type_fields);
+        } else {
+            let previous = std::mem::replace(existing, Value::Null);
+            *existing = Value::Array(vec![previous, Value::Object(type_fields)]);
+        }
+    } else {
+        event.extra.insert(
+            TRACING_CONTEXT_TYPES_EXTRA_KEY.to_owned(),
+            Value::Object(type_fields),
+        );
+    }
 }
 
 fn redaction_failure_event() -> Event<'static> {
@@ -150,28 +181,49 @@ fn has_key_suffix(key: &str, suffix: &str) -> bool {
 }
 
 fn include_error_field_in_message(event: &mut Event<'static>) {
-    let Some(Context::Other(fields)) = event.contexts.get(TRACING_FIELDS_CONTEXT) else {
-        return;
-    };
-    let Some(error) = fields.get("error") else {
-        return;
-    };
-    let error = error
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| error.to_string());
-    let message = event.message.as_deref().unwrap_or_default();
+    let mut errors = Vec::new();
+    if let Some(Context::Other(fields)) = event.contexts.get(TRACING_FIELDS_CONTEXT)
+        && let Some(error) = fields.get("error")
+    {
+        errors.push(
+            error
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| error.to_string()),
+        );
+    }
+    let exception_error = event.exception.last().and_then(|exception| {
+        let mechanism = exception.mechanism.as_ref()?;
+        if mechanism.ty == "tracing" {
+            exception.value.clone()
+        } else {
+            None
+        }
+    });
+    if let Some(error) = exception_error
+        && !errors.contains(&error)
+    {
+        errors.push(error);
+    }
 
+    let message = event.message.as_deref().unwrap_or_default();
+    errors.retain(|error| !error.is_empty() && !message.ends_with(error));
+    if errors.is_empty() {
+        return;
+    }
+
+    let error = errors.join(": ");
     event.message = Some(if message.is_empty() {
-        error.clone()
+        error
     } else {
         format!("{message}: {error}")
     });
-    event.fingerprint = vec![Cow::Borrowed("{{ default }}"), Cow::Owned(error)].into();
 }
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use rstest::{fixture, rstest};
     use sentry_sdk::protocol::{Breadcrumb, Request, User};
     use serde_json::{Value, json};
@@ -293,22 +345,41 @@ mod tests {
         Some("request failed"),
         "request failed: database timeout",
         Some("database timeout"),
-        false
+        false,
+        None
     )]
-    #[case::error_as_message("connection refused", None, "connection refused", None, false)]
+    #[case::error_as_message("connection refused", None, "connection refused", None, false, None)]
     #[case::numeric_error(
         "503",
         Some("request failed"),
         "request failed: 503",
         Some("503"),
-        true
+        true,
+        None
+    )]
+    #[case::type_field(
+        "database timeout",
+        Some("request failed"),
+        "request failed: database timeout",
+        Some("database timeout"),
+        false,
+        Some("webhook")
+    )]
+    #[case::type_field_matches_context(
+        "database timeout",
+        Some("request failed"),
+        "request failed: database timeout",
+        Some("database timeout"),
+        false,
+        Some("os")
     )]
     fn error_layer_includes_error_field_and_does_not_capture_other_levels(
         #[case] error: &str,
         #[case] fixed_message: Option<&str>,
         #[case] expected_message: &str,
-        #[case] expected_fingerprint: Option<&str>,
+        #[case] expected_context_error: Option<&str>,
         #[case] numeric_error: bool,
+        #[case] type_field: Option<&str>,
         test_client_options: sentry_sdk::ClientOptions,
     ) {
         let events = sentry_sdk::test::with_captured_events_options(
@@ -319,7 +390,9 @@ mod tests {
                     tracing::warn!("warning event");
                     let span = tracing::info_span!("request", token = "do-not-send-span");
                     let _entered = span.enter();
-                    if numeric_error {
+                    if let Some(type_field) = type_field {
+                        tracing::error!(r#type = type_field, error = %error, api_key = "event-secret", "request failed");
+                    } else if numeric_error {
                         tracing::error!(error = 503, api_key = "event-secret", "request failed");
                     } else if let Some(message) = fixed_message {
                         tracing::error!(error = %error, api_key = "event-secret", "{message}");
@@ -334,7 +407,7 @@ mod tests {
         let tracing_error = if numeric_error {
             Some(json!(503))
         } else {
-            expected_fingerprint.map(|error| json!(error))
+            expected_context_error.map(|error| json!(error))
         };
         let tracing_fields = match tracing_error {
             Some(error) => json!({
@@ -382,11 +455,85 @@ mod tests {
                 },
         });
         expected["contexts"]["Rust Tracing Fields"] = tracing_fields;
-        if let Some(error) = expected_fingerprint {
-            expected["fingerprint"] = json!(["{{ default }}", error]);
+        if let Some(type_field) = type_field {
+            expected["extra"] = json!({
+                "Rust Tracing Context Types": {
+                    "Rust Tracing Fields": type_field,
+                },
+            });
         }
 
         assert_eq!(normalized_events(events), vec![expected]);
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("{0}")]
+    struct TestError(&'static str);
+
+    #[rstest]
+    fn error_as_dyn_error_is_included_in_message(test_client_options: sentry_sdk::ClientOptions) {
+        let events = sentry_sdk::test::with_captured_events_options(
+            || {
+                let subscriber = tracing_subscriber::registry().with(layer());
+                tracing::subscriber::with_default(subscriber, || {
+                    let span = tracing::info_span!("request");
+                    let _entered = span.enter();
+                    let error = TestError("database timeout");
+                    tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        api_key = "event-secret",
+                        "request failed"
+                    );
+                });
+            },
+            test_client_options,
+        );
+
+        assert_eq!(
+            normalized_events(events),
+            vec![json!({
+                "contexts": {
+                    "Rust Tracing Fields": {
+                        "api_key": "[REDACTED]",
+                        "type": "unknown",
+                    },
+                    "Rust Tracing Location": {
+                        "file": "<file>",
+                        "line": "<line>",
+                        "module_path": "fohte_service_kit::sentry::tests",
+                        "type": "unknown",
+                    },
+                    "trace": {
+                        "span_id": "<trace-id>",
+                        "trace_id": "<trace-id>",
+                        "type": "trace",
+                    },
+                },
+                "environment": "test",
+                "event_id": "<event-id>",
+                "exception": {
+                    "values": [{
+                        "mechanism": {
+                            "type": "tracing",
+                        },
+                        "type": "TestError",
+                        "value": "database timeout",
+                    }],
+                },
+                "logger": "fohte_service_kit::sentry::tests",
+                "message": "request failed: database timeout",
+                "platform": "native",
+                "sdk": {
+                    "name": "sentry.rust",
+                    "packages": [{
+                        "name": "cargo:sentry",
+                        "version": "0.49.6",
+                    }],
+                    "version": "0.49.6",
+                },
+                "timestamp": "<timestamp>",
+            })],
+        );
     }
 
     #[rstest]
