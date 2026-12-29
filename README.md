@@ -34,15 +34,16 @@ for `otel-register`'s runtime selection and ESM instrumentation coverage.
 
 #### Rust (`fohte-service-kit`)
 
-| Module    | Provides                                      |
-| --------- | --------------------------------------------- |
-| `logging` | Env-driven JSONL log init with daily rotation |
+| Module    | Provides                                             |
+| --------- | ---------------------------------------------------- |
+| `logging` | Env-driven JSONL log init with daily rotation        |
+| `sentry`  | Env-driven Sentry init and ERROR-only tracing events |
 
 ## Conventions
 
 Language-agnostic conventions live under `docs/conventions/`. Each document is the source of truth; how it stays in sync with the Node and Rust implementations is described in the document itself.
 
-- [Observability conventions](./docs/conventions/observability.md): OTel + Sentry layout, environment variables, redact rules, startup / shutdown order, Rust structured logging
+- [Observability conventions](./docs/conventions/observability.md): OTel + Sentry layout, environment variables, redact rules, startup / shutdown order, Rust structured logging and Sentry error reporting
 - [Env conventions](./docs/conventions/env.md): fail-fast typed env var parsing with aggregated validation errors
 - [LangChain GenAI conventions](./docs/conventions/langchain-genai.md): `wrapModelCall` / `wrapToolCall` agent middleware capturing system prompt, tool calls, reasoning content, and opt-in message-content capture
 - [Logger conventions](./docs/conventions/logger.md): leveled structured logging, shared redact patterns, implementation-independent `Logger` interface

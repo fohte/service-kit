@@ -31,7 +31,11 @@ pub enum InitError {
 /// returned guard alive for the process lifetime; dropping it flushes queued
 /// events with a five-second deadline.
 pub fn init_from_env() -> Result<Option<sentry_sdk::ClientInitGuard>, InitError> {
-    let dsn = std::env::var("SENTRY_DSN").ok();
+    let dsn = match std::env::var("SENTRY_DSN") {
+        Ok(dsn) => Some(dsn),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => return Err(InitError::InvalidDsn),
+    };
     let environment = std::env::var("SENTRY_ENVIRONMENT").ok();
     let release = std::env::var("SENTRY_RELEASE").ok();
 
@@ -72,7 +76,7 @@ fn options_from_config(
         options = options.release(release.to_owned());
     }
 
-    Ok(Some(options.before_send(redact_event)))
+    Ok(Some(options.before_send(before_send)))
 }
 
 /// Returns an `ERROR`-only Sentry layer for composition with a service subscriber.
@@ -85,12 +89,26 @@ where
     sentry_sdk::integrations::tracing::ErrorLayer::new().with_filter(LevelFilter::ERROR)
 }
 
-fn redact_event(event: Event<'static>) -> Option<Event<'static>> {
-    let mut value = serde_json::to_value(event).ok()?;
-    redact_value(&mut value, None);
-    let mut event = serde_json::from_value(value).ok()?;
+fn before_send(event: Event<'static>) -> Option<Event<'static>> {
+    let mut event = redact_event(event);
     include_error_field_in_message(&mut event);
     Some(event)
+}
+
+fn redact_event(event: Event<'static>) -> Event<'static> {
+    let Ok(mut value) = serde_json::to_value(event) else {
+        return redaction_failure_event();
+    };
+    redact_value(&mut value, None);
+    serde_json::from_value(value).unwrap_or_else(|_| redaction_failure_event())
+}
+
+fn redaction_failure_event() -> Event<'static> {
+    Event {
+        message: Some("Sentry event redaction failed; the original event was omitted.".to_owned()),
+        level: sentry_sdk::Level::Error,
+        ..Event::default()
+    }
 }
 
 fn redact_value(value: &mut Value, key: Option<&str>) {
@@ -174,7 +192,10 @@ mod tests {
 
     #[fixture]
     fn test_client_options() -> sentry_sdk::ClientOptions {
-        sentry_sdk::ClientOptions::new().before_send(redact_event)
+        options_from_config(Some("https://public@example.com/1"), Some("test"), None)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     fn normalize_json(value: &mut Value, key: Option<&str>) {
@@ -253,7 +274,6 @@ mod tests {
                     options.environment,
                     options.release,
                     options.shutdown_timeout,
-                    options.before_send.is_some(),
                 )
             })
         });
@@ -262,17 +282,33 @@ mod tests {
             Some(Cow::Owned("staging".to_owned())),
             Some(Cow::Owned("fake-release".to_owned())),
             Duration::from_secs(5),
-            true,
         )));
 
         assert_eq!(actual, expected);
     }
 
     #[rstest]
-    #[case::database_timeout("database timeout")]
-    #[case::connection_refused("connection refused")]
+    #[case::fixed_message(
+        "database timeout",
+        Some("request failed"),
+        "request failed: database timeout",
+        Some("database timeout"),
+        false
+    )]
+    #[case::error_as_message("connection refused", None, "connection refused", None, false)]
+    #[case::numeric_error(
+        "503",
+        Some("request failed"),
+        "request failed: 503",
+        Some("503"),
+        true
+    )]
     fn error_layer_includes_error_field_and_does_not_capture_other_levels(
         #[case] error: &str,
+        #[case] fixed_message: Option<&str>,
+        #[case] expected_message: &str,
+        #[case] expected_fingerprint: Option<&str>,
+        #[case] numeric_error: bool,
         test_client_options: sentry_sdk::ClientOptions,
     ) {
         let events = sentry_sdk::test::with_captured_events_options(
@@ -283,48 +319,74 @@ mod tests {
                     tracing::warn!("warning event");
                     let span = tracing::info_span!("request", token = "do-not-send-span");
                     let _entered = span.enter();
-                    tracing::error!(error = %error, "request failed");
+                    if numeric_error {
+                        tracing::error!(error = 503, api_key = "event-secret", "request failed");
+                    } else if let Some(message) = fixed_message {
+                        tracing::error!(error = %error, api_key = "event-secret", "{message}");
+                    } else {
+                        tracing::error!(error = %error, api_key = "event-secret");
+                    }
                 });
             },
             test_client_options,
         );
 
-        assert_eq!(
-            normalized_events(events),
-            vec![json!({
-                    "event_id": "<event-id>",
-                    "timestamp": "<timestamp>",
-                    "message": format!("request failed: {error}"),
-                    "fingerprint": ["{{ default }}", error],
-                    "logger": "fohte_service_kit::sentry::tests",
-                    "platform": "native",
-                    "sdk": {
-                        "name": "sentry.rust",
-                        "packages": [{
-                            "name": "cargo:sentry",
-                            "version": "0.49.6",
-                        }],
+        let tracing_error = if numeric_error {
+            Some(json!(503))
+        } else {
+            expected_fingerprint.map(|error| json!(error))
+        };
+        let tracing_fields = match tracing_error {
+            Some(error) => json!({
+                "type": "unknown",
+                "api_key": "[REDACTED]",
+                "error": error,
+            }),
+            None => json!({
+                "type": "unknown",
+                "api_key": "[REDACTED]",
+            }),
+        };
+        let mut expected = json!({
+                "event_id": "<event-id>",
+                "timestamp": "<timestamp>",
+                "environment": "test",
+                "message": expected_message,
+                "logger": "fohte_service_kit::sentry::tests",
+                "platform": "native",
+                "sdk": {
+                    "name": "sentry.rust",
+                    "packages": [{
+                        "name": "cargo:sentry",
                         "version": "0.49.6",
+                    }],
+                    "version": "0.49.6",
+                },
+                "contexts": {
+                    "Rust Tracing Fields": {
+                        "type": "unknown",
+                        "error": error,
+                        "api_key": "[REDACTED]",
                     },
-                    "contexts": {
-                        "Rust Tracing Fields": {
-                            "type": "unknown",
-                            "error": error,
-                        },
-                        "Rust Tracing Location": {
-                            "file": "<file>",
-                            "line": "<line>",
-                            "module_path": "fohte_service_kit::sentry::tests",
-                            "type": "unknown",
-                        },
-                        "trace": {
-                            "span_id": "<trace-id>",
-                            "trace_id": "<trace-id>",
-                            "type": "trace",
-                        },
+                    "Rust Tracing Location": {
+                        "file": "<file>",
+                        "line": "<line>",
+                        "module_path": "fohte_service_kit::sentry::tests",
+                        "type": "unknown",
                     },
-            })],
-        );
+                    "trace": {
+                        "span_id": "<trace-id>",
+                        "trace_id": "<trace-id>",
+                        "type": "trace",
+                    },
+                },
+        });
+        expected["contexts"]["Rust Tracing Fields"] = tracing_fields;
+        if let Some(error) = expected_fingerprint {
+            expected["fingerprint"] = json!(["{{ default }}", error]);
+        }
+
+        assert_eq!(normalized_events(events), vec![expected]);
     }
 
     #[rstest]
@@ -449,7 +511,7 @@ mod tests {
             .collect(),
             ..Event::default()
         };
-        let actual = redact_event(event).map(normalize_event);
+        let actual = normalize_event(redact_event(event));
         let expected_breadcrumb = Breadcrumb {
             data: [("SLACK_BOT_TOKEN".to_owned(), json!("[REDACTED]"))]
                 .into_iter()
@@ -512,7 +574,34 @@ mod tests {
             ..Event::default()
         };
 
-        assert_eq!(actual, Some(normalize_event(expected)));
+        assert_eq!(actual, normalize_event(expected));
+    }
+
+    #[rstest]
+    #[case::api_key_with_hyphen("api-key", "[REDACTED]")]
+    #[case::api_key_without_separator("apikey", "[REDACTED]")]
+    #[case::prefixed_api_key_with_hyphen("X_API-KEY", "[REDACTED]")]
+    #[case::token_inside_word("mytoken", "visible-value")]
+    #[case::token_prefix("token_count", "visible-value")]
+    fn redact_event_respects_key_suffix_boundaries(
+        #[case] key: &str,
+        #[case] expected_value: &str,
+    ) {
+        let event = Event {
+            extra: [(key.to_owned(), json!("visible-value"))]
+                .into_iter()
+                .collect(),
+            ..Event::default()
+        };
+        let actual = normalize_event(redact_event(event));
+        let expected = Event {
+            extra: [(key.to_owned(), json!(expected_value))]
+                .into_iter()
+                .collect(),
+            ..Event::default()
+        };
+
+        assert_eq!(actual, normalize_event(expected));
     }
 
     fn normalize_event(event: Event<'static>) -> Value {

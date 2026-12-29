@@ -39,7 +39,7 @@ All `OTEL_*` variables follow the OpenTelemetry standard ([OpenTelemetry Environ
 
 ## Redact patterns
 
-The library's default redactor masks sensitive values in logs, span attributes, and Sentry events by the following rules.
+The Node package's default redactor masks sensitive values in logs, span attributes, and Sentry events by the following rules. The Rust Sentry integration uses the same key rules for Sentry events.
 
 - Mask the value when the key name matches one of the following case-insensitive regexes. Each pattern matches a bare key or a suffix preceded by `_`:
   - `/(?:^|_)TOKEN$/i` (e.g. `token`, `SLACK_BOT_TOKEN`, `github_token`)
@@ -47,7 +47,7 @@ The library's default redactor masks sensitive values in logs, span attributes, 
   - `/(?:^|_)API[_-]?KEY$/i` (e.g. `api_key`, `api-key`, `OPENAI_API_KEY`)
 - Mask the value of the HTTP header `Authorization` (case-insensitive).
 
-The masked value is replaced by the literal `[REDACTED]`. Services can extend the patterns through options.
+The masked value is replaced by the literal `[REDACTED]`. Node services can extend the patterns through options. Rust services currently use only the built-in patterns.
 
 ## Resource attributes
 
@@ -226,8 +226,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 When `SENTRY_DSN` is unset, empty, or whitespace-only, initialization succeeds without a Sentry client. A non-empty but invalid DSN or an unset, empty, or whitespace-only `SENTRY_ENVIRONMENT` returns an initialization error. `SENTRY_RELEASE` is optional. Keep the returned guard alive for the service lifetime; dropping it flushes pending events with a bounded timeout.
 
-The layer sends only `tracing::Level::ERROR` events to Sentry. `INFO` and `WARN` events are not sent, and spans are not sent. When an event has an `error` field, its value is included in the Sentry event message so different errors can create separate issues. Record failures that must reach Sentry as `tracing::error!` events before returning them from `main` or a request handler.
+The layer sends only `tracing::Level::ERROR` events to Sentry. `INFO` and `WARN` events are not sent, and spans are not sent. When an event has an `error` field, its value is included in the Sentry event message and fingerprint so different errors can create separate issues. Record failures that must reach Sentry as `tracing::error!` events before returning them from `main` or a request handler.
 
-Before Sentry receives an event, the default redactor replaces values with `[REDACTED]` when a key matches `/(?:^|_)TOKEN$/i`, `/(?:^|_)DSN$/i`, or `/(?:^|_)API[_-]?KEY$/i`, and masks the HTTP header `Authorization` case-insensitively. These rules apply to event data, including nested values and breadcrumbs.
+When Sentry is enabled, panics are also reported as `fatal` events independently of the tracing layer.
+
+Before Sentry receives an event, the default redactor replaces values with `[REDACTED]` when a key matches `/(?:^|_)TOKEN$/i`, `/(?:^|_)DSN$/i`, or `/(?:^|_)API[_-]?KEY$/i`, and masks the HTTP header `Authorization` case-insensitively. These rules apply to event data, including nested values and breadcrumbs. They do not change stdout or log output from the service's own subscriber or redact span attributes, and Rust currently has no option for adding patterns.
 
 The Rust Sentry integration does not provide OpenTelemetry export. If a service uses an OpenTelemetry SDK separately, flush that SDK before dropping the Sentry guard so the Sentry guard's synchronous flush runs at the end of shutdown.
