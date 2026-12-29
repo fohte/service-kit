@@ -19,19 +19,21 @@ This way the Sentry event quota is consumed by error events only.
 
 Every service reads the following environment variables. Values are expected to be injected by the operator's secret-delivery mechanism; the library itself ships no defaults.
 
-| Variable                              | Required | Purpose                                                                                                                                                                                                                                                                                   |
-| ------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`         | yes\*    | OTLP exporter base URL. The signal path (`/v1/traces`, `/v1/metrics`) is appended automatically, matching the OTLP spec. Set the base URL (e.g. `https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp`) — do not include the signal path yourself, or the collector will return 404. |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`  | yes\*    | Traces-specific override used verbatim. Prefer this over `OTEL_EXPORTER_OTLP_ENDPOINT` when the backend expects a fully-qualified traces URL. \*Either this or `OTEL_EXPORTER_OTLP_ENDPOINT` is required.                                                                                 |
-| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | no       | Metrics-specific override used verbatim, same precedence rule as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. If neither this nor `OTEL_EXPORTER_OTLP_ENDPOINT` resolves to a metrics endpoint, metrics are not exported and `@opentelemetry/api`'s no-op MeterProvider stays in effect.         |
-| `OTEL_EXPORTER_OTLP_HEADERS`          | yes      | OTLP auth headers shared by all signals (e.g. `Authorization=Basic ...`)                                                                                                                                                                                                                  |
-| `OTEL_EXPORTER_OTLP_TRACES_HEADERS`   | no       | Traces-specific header override used verbatim when set, fully replacing `OTEL_EXPORTER_OTLP_HEADERS` (per the OTLP spec's "takes precedence" wording — signal-specific keys are not merged with generic ones).                                                                            |
-| `OTEL_EXPORTER_OTLP_METRICS_HEADERS`  | no       | Metrics-specific header override, same precedence rule as `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.                                                                                                                                                                                            |
-| `OTEL_SERVICE_NAME`                   | yes      | Same value as the `service.name` resource attribute                                                                                                                                                                                                                                       |
-| `OTEL_RESOURCE_ATTRIBUTES`            | no       | Additional resource attributes (e.g. `deployment.environment=production`)                                                                                                                                                                                                                 |
-| `SENTRY_DSN`                          | yes      | Sentry project DSN                                                                                                                                                                                                                                                                        |
-| `SENTRY_ENVIRONMENT`                  | yes      | Sentry environment (e.g. `production`, `staging`)                                                                                                                                                                                                                                         |
-| `SENTRY_RELEASE`                      | no       | Release identifier (e.g. git commit SHA), injected from CI                                                                                                                                                                                                                                |
+| Variable                              | Required    | Purpose                                                                                                                                                                                                                                                                                   |
+| ------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`         | yes\*       | OTLP exporter base URL. The signal path (`/v1/traces`, `/v1/metrics`) is appended automatically, matching the OTLP spec. Set the base URL (e.g. `https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp`) — do not include the signal path yourself, or the collector will return 404. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`  | yes\*       | Traces-specific override used verbatim. Prefer this over `OTEL_EXPORTER_OTLP_ENDPOINT` when the backend expects a fully-qualified traces URL. \*Either this or `OTEL_EXPORTER_OTLP_ENDPOINT` is required.                                                                                 |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | no          | Metrics-specific override used verbatim, same precedence rule as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. If neither this nor `OTEL_EXPORTER_OTLP_ENDPOINT` resolves to a metrics endpoint, metrics are not exported and `@opentelemetry/api`'s no-op MeterProvider stays in effect.         |
+| `OTEL_EXPORTER_OTLP_HEADERS`          | yes         | OTLP auth headers shared by all signals (e.g. `Authorization=Basic ...`)                                                                                                                                                                                                                  |
+| `OTEL_EXPORTER_OTLP_TRACES_HEADERS`   | no          | Traces-specific header override used verbatim when set, fully replacing `OTEL_EXPORTER_OTLP_HEADERS` (per the OTLP spec's "takes precedence" wording — signal-specific keys are not merged with generic ones).                                                                            |
+| `OTEL_EXPORTER_OTLP_METRICS_HEADERS`  | no          | Metrics-specific header override, same precedence rule as `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.                                                                                                                                                                                            |
+| `OTEL_SERVICE_NAME`                   | yes         | Same value as the `service.name` resource attribute                                                                                                                                                                                                                                       |
+| `OTEL_RESOURCE_ATTRIBUTES`            | no          | Additional resource attributes (e.g. `deployment.environment=production`)                                                                                                                                                                                                                 |
+| `SENTRY_DSN`                          | conditional | Sentry project DSN; required when Sentry is enabled                                                                                                                                                                                                                                       |
+| `SENTRY_ENVIRONMENT`                  | conditional | Sentry environment (e.g. `production`, `staging`); required when `SENTRY_DSN` is set                                                                                                                                                                                                      |
+| `SENTRY_RELEASE`                      | no          | Release identifier (e.g. git commit SHA), injected from CI                                                                                                                                                                                                                                |
+
+When `SENTRY_DSN` is unset or blank, Sentry is disabled and `SENTRY_ENVIRONMENT` is ignored. When `SENTRY_DSN` is set, `SENTRY_ENVIRONMENT` must be non-empty.
 
 All `OTEL_*` variables follow the OpenTelemetry standard ([OpenTelemetry Environment Variable Specification](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/), [OTLP exporter spec](https://opentelemetry.io/docs/specs/otel/protocol/exporter/)). The library introduces no custom prefix.
 
@@ -39,10 +41,10 @@ All `OTEL_*` variables follow the OpenTelemetry standard ([OpenTelemetry Environ
 
 The library's default redactor masks sensitive values in logs, span attributes, and Sentry events by the following rules.
 
-- Mask the value when the key name matches one of the following case-insensitive regexes. Each pattern anchors on a word boundary so a bare key like `token` or `dsn` matches too:
+- Mask the value when the key name matches one of the following case-insensitive regexes. Each pattern matches a bare key or a suffix preceded by `_`:
   - `/(?:^|_)TOKEN$/i` (e.g. `token`, `SLACK_BOT_TOKEN`, `github_token`)
   - `/(?:^|_)DSN$/i` (e.g. `dsn`, `SENTRY_DSN`, `database_dsn`)
-  - `/(?:^|_)API_KEY$/i` (e.g. `api_key`, `OPENAI_API_KEY`)
+  - `/(?:^|_)API[_-]?KEY$/i` (e.g. `api_key`, `api-key`, `OPENAI_API_KEY`)
 - Mask the value of the HTTP header `Authorization` (case-insensitive).
 
 The masked value is replaced by the literal `[REDACTED]`. Services can extend the patterns through options.
@@ -195,12 +197,37 @@ logging::init(&Config::new("MYAPP_LOG", log_dir, "myapp.log"))?;
 
 `init(config)` reads the env var named by `config.env_var` as an `EnvFilter` directive (`info`, `my_crate=debug`, ...), falling back to `info` when unset, empty, or malformed, and disabling logging entirely when the value is `off` (case-insensitive). It then installs a global `tracing` subscriber that writes newline-delimited JSON to `<config.dir>/<config.filename_prefix>.YYYY-MM-DD`, rotating daily and keeping `config.retention` files (default 7; `0` disables pruning entirely rather than retaining none, matching `tracing-appender`'s own `max_log_files` semantics). A second call in the same process is a genuine no-op — the directory-creation and rotation-file-pruning side effects run at most once, matching the fact that the global subscriber itself can only be installed once. If a _different_ subscriber was already installed elsewhere in the process before `init`'s first call, `logging::InitError::SubscriberAlreadySet` is returned instead of silently doing nothing. Directory-creation or file-appender failures are likewise returned as `logging::InitError` rather than swallowed, so the caller decides the acceptable tolerance for a logging failure.
 
-### OpenTelemetry / Sentry
+### Sentry error reporting
 
-The rest of the Rust implementation will come later. Concrete API names will be appended to this document at implementation time. The intended stack is:
+`fohte_service_kit::sentry` initializes the Sentry client from `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, and `SENTRY_RELEASE`, and provides a tracing layer for services that build their own subscriber. Add the layer to the existing subscriber so structured stdout logging and Sentry error reporting share the same events:
 
-- `opentelemetry` + `opentelemetry-otlp` to send to the OTLP exporter, fed by `tracing` spans via `tracing-opentelemetry`.
-- The `sentry` crate (`sentry-rust`) for error reporting, with `sentry-tracing` bridging `tracing`'s `event::ERROR` to Sentry.
-- The same span/error split as on the Node side — spans are not double-sent to Sentry; only trace-context propagation crosses the boundary.
+```rust
+use fohte_service_kit::sentry;
+use tracing_subscriber::prelude::*;
 
-Until this part exists, this subsection is a policy statement for how Rust will satisfy the language-agnostic conventions (environment variables, redact patterns, startup order, shutdown order).
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Initialize before starting a Tokio runtime and keep the guard until shutdown.
+    let _sentry_guard = sentry::init_from_env()?;
+
+    let subscriber = tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(sentry::layer());
+    tracing::subscriber::set_global_default(subscriber)?;
+
+    if let Err(error) = run_server() {
+        // Returning Err from main does not create a Sentry event.
+        tracing::error!(error = %error, "server stopped with an error");
+        return Err(error.into());
+    }
+
+    Ok(())
+}
+```
+
+When `SENTRY_DSN` is unset, empty, or whitespace-only, initialization succeeds without a Sentry client. A non-empty but invalid DSN or an unset, empty, or whitespace-only `SENTRY_ENVIRONMENT` returns an initialization error. `SENTRY_RELEASE` is optional. Keep the returned guard alive for the service lifetime; dropping it flushes pending events with a bounded timeout.
+
+The layer sends only `tracing::Level::ERROR` events to Sentry. `INFO` and `WARN` events are not sent, and spans are not sent. When an event has an `error` field, its value is included in the Sentry event message so different errors can create separate issues. Record failures that must reach Sentry as `tracing::error!` events before returning them from `main` or a request handler.
+
+Before Sentry receives an event, the default redactor replaces values with `[REDACTED]` when a key matches `/(?:^|_)TOKEN$/i`, `/(?:^|_)DSN$/i`, or `/(?:^|_)API[_-]?KEY$/i`, and masks the HTTP header `Authorization` case-insensitively. These rules apply to event data, including nested values and breadcrumbs.
+
+The Rust Sentry integration does not provide OpenTelemetry export. If a service uses an OpenTelemetry SDK separately, flush that SDK before dropping the Sentry guard so the Sentry guard's synchronous flush runs at the end of shutdown.
