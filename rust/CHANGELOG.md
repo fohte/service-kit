@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.2](https://github.com/fohte/service-kit/compare/rust-v0.1.1...rust-v0.1.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **rust:** allow compatible dependency versions ([#148](https://github.com/fohte/service-kit/issues/148)) ([6f40ae7](https://github.com/fohte/service-kit/commit/6f40ae740a05aa71c48ec7ef1f6488012a77eadd))
+* **rust:** retain Sentry ERROR events ([#147](https://github.com/fohte/service-kit/issues/147)) ([0b17219](https://github.com/fohte/service-kit/commit/0b172194bea7197cc06364aedaae94dde7e73060))
+
+
+### Dependencies
+
+* update rust crate thiserror to v2.0.22 ([#150](https://github.com/fohte/service-kit/issues/150)) ([4f1620d](https://github.com/fohte/service-kit/commit/4f1620d62c3b54fe911ffb9552a7d09cf374e51c))
+* update rust crate thiserror to v2.0.23 ([#151](https://github.com/fohte/service-kit/issues/151)) ([ac998b2](https://github.com/fohte/service-kit/commit/ac998b2e68475d1b2a52739c584a7c6ebc670062))
+
 ## [0.1.1](https://github.com/fohte/service-kit/compare/rust-v0.1.0...rust-v0.1.1) (2026-12-29)
 
 
