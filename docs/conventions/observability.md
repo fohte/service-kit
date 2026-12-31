@@ -203,7 +203,7 @@ logging::init(&Config::new("MYAPP_LOG", log_dir, "myapp.log"))?;
 
 ```rust
 use fohte_service_kit::sentry;
-use tracing_subscriber::prelude::*;
+use tracing_subscriber::{prelude::*, util::SubscriberInitExt};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize before starting a Tokio runtime and keep the guard until shutdown.
@@ -213,7 +213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(tracing_subscriber::EnvFilter::new("info"))
         .with(tracing_subscriber::fmt::layer())
         .with(sentry::layer());
-    tracing::subscriber::set_global_default(subscriber)?;
+    subscriber.try_init()?;
 
     if let Err(error) = run_server() {
         // Returning Err from main does not create a Sentry event.
@@ -224,6 +224,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+Use `try_init()` so errors logged through the `log` crate are forwarded to `tracing` and reach Sentry.
 
 When `SENTRY_DSN` is unset, empty, or whitespace-only, initialization succeeds without a Sentry client. A non-empty but invalid DSN or an unset, empty, or whitespace-only `SENTRY_ENVIRONMENT` returns an initialization error. `SENTRY_RELEASE` is optional. Keep the returned guard alive for the service lifetime; dropping it flushes pending events with a bounded timeout.
 
