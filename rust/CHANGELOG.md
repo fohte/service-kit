@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3](https://github.com/fohte/service-kit/compare/rust-v0.1.2...rust-v0.1.3) (2027-01-02)
+
+
+### Dependencies
+
+* update rust crate thiserror to v2.0.24 ([#152](https://github.com/fohte/service-kit/issues/152)) ([1bfb218](https://github.com/fohte/service-kit/commit/1bfb2183c966b53fd2ffdb02e78a93541bbc52cf))
+* update rust to v1.101.0 ([#155](https://github.com/fohte/service-kit/issues/155)) ([12f0532](https://github.com/fohte/service-kit/commit/12f0532bd579d1b19e3bf964d12333aa3e66a5d7))
+
 ## [0.1.2](https://github.com/fohte/service-kit/compare/rust-v0.1.1...rust-v0.1.2) (2026-12-30)
 
 
